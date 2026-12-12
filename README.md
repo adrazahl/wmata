@@ -6,6 +6,7 @@ A small phone web app that shows live WMATA Metrorail arrival times for my commu
 
 - **Morning / Evening tabs:** the next trains for one line and direction at a set station. Opens to the right tab automatically based on the time of day.
 - **Favorites tab:** arrival boards for any stations I star, in the order I choose.
+- **Routes:** saved trips with transfers (e.g. Yellow to Gallery Place, then Red to Dupont). Each card shows the next trains, when they reach the transfer, and the connecting trains with time to change: tight, or ✓ likely. A Going / Return switch flips the trip.
 - **Backup station:** each commute can have a backup station (for example King St-Old Town). A switch at the bottom of the card flips between them.
 - **Disruptions:** if trains on your line end early or get rerouted, the commute card shows where they're actually going, other trains from the same platform, and WMATA's alert text.
 - **Station alerts:** favorite stations show a collapsible list of current train alerts for their lines.

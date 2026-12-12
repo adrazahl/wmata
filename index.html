@@ -114,6 +114,32 @@ details.alerts .alertbox{margin-top:0}
 .seg button[aria-pressed=true]{background:var(--panel);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.12)}
 .linkbtn{align-self:flex-start;font-size:14px;font-weight:600;color:var(--accent);text-decoration:underline;padding:2px 0}
 a.iconbtn{color:var(--fg);text-decoration:none}
+/* Routes */
+.viewseg{margin-bottom:-2px}
+.route-sub{flex-wrap:wrap;gap:6px}
+.route-sub .arrow{color:var(--muted)}
+.route-sub .via{font-size:14px;color:var(--muted);margin-left:4px}
+.leg{border-top:1px solid var(--line);padding:4px 14px 10px}
+.leg > .row{border-bottom:0}
+.conn-at{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:2px 0 4px 40px}
+.conn{display:grid;grid-template-columns:30px 1fr;column-gap:10px;align-items:center;margin-left:40px;padding:6px 8px;border-radius:8px;font-size:14px}
+.conn .badge{grid-row:span 2}
+.conn .cd{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conn .cd b{font-family:var(--mono);font-weight:600}
+.conn .cw{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.conn.pick{background:var(--hi)}
+.conn.est .cd b{color:var(--est);font-style:italic;font-weight:400}
+.conn.est .badge{opacity:.55}
+.conn.none{display:block;color:var(--muted);font-size:13px}
+.conn .conn{margin-left:0}
+.chip{display:inline-block;padding:1px 6px 0;border-radius:4px;font-size:11px;font-weight:700}
+.chip.ok{background:#e3f2e6;color:#1f5f2c;border:1px solid #a9d3b2}
+.chip.tight{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-line)}
+.conn-end{font-size:14px;font-weight:600;padding:4px 0 2px 48px}
+.f.inline{flex-direction:row;align-items:center;justify-content:space-between;text-transform:none;letter-spacing:0;font-size:14px;color:var(--fg)}
+.f.inline input{width:64px;margin-right:6px}
+.f.inline span{display:flex;align-items:center;color:var(--muted)}
+.hint.err{color:var(--danger)}
 #mapView{position:fixed;inset:0;z-index:50;background:#fff;display:flex;flex-direction:column}
 .mapbar{display:flex;align-items:center;gap:8px;padding:calc(10px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 10px max(16px,env(safe-area-inset-left,0px));border-bottom:1px solid var(--line);background:var(--bg)}
 .mapbar b{flex:1;font-size:17px}
@@ -128,7 +154,7 @@ section.sheet{background:var(--panel);border:1px solid var(--line);border-radius
 .sheet h3{margin:0;font-size:15px;font-weight:800}
 .sheet p{margin:0;font-size:14px;color:var(--muted);line-height:1.45}
 .sheet a{color:var(--accent)}
-input[type=text],input[type=search],input[type=time],select{width:100%;font-size:16px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-family:inherit}
+input[type=text],input[type=search],input[type=time],input[type=number],select{width:100%;font-size:16px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-family:inherit}
 label.f{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;min-width:0}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .stationlist{max-height:50vh;overflow-y:auto;border:1px solid var(--line);border-radius:8px}
@@ -176,6 +202,8 @@ label.f{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--mu
     <input type="search" id="search" placeholder="Search stations">
     <div class="stationlist" id="stationList"></div>
   </section>
+
+  <section class="sheet" id="routeSheet" hidden></section>
 
   <section class="sheet" id="keyLink" hidden>
     <button class="btn" id="changeKey">Change API key</button>
@@ -231,6 +259,17 @@ let commutes = (() => { const saved = store.get("wm_commutes", {}), out = {};
 let stations = store.get("wm_stations", null);
 let nextStop = store.get("wm_next", {});   // "C12|G05" -> code of the next station toward that end of the line
 let openAlerts = new Set();                // favorite alert sections the user has expanded
+// Saved routes: stations in order (start, transfers, end) and the line for each leg between them
+const DEFAULT_ROUTES = [{ id: "r1",
+  stops: [ {name:"Braddock Road",codes:["C12"],lines:["BL","YL"]},
+           {name:"Gallery Pl-Chinatown",codes:["B01","F01"],lines:["RD","YL","GR"]},
+           {name:"Dupont Circle",codes:["A03"],lines:["RD"]} ],
+  lines: ["YL","RD"], transferMin: 3, reversed: false }];
+let routes = store.get("wm_routes", null) || structuredClone(DEFAULT_ROUTES);
+let routeDirs = store.get("wm_dirs", {});  // "YL|C12|B01,F01" -> which way (TOWARD index) that leg runs
+let favView = store.get("wm_favview", "stations");
+let routeDraft = { start:"", t1:"", t2:"", end:"", lines:{}, min:3, err:"" };
+const legState = {};                       // per-leg scratch (remembered track) so refreshes stay stable
 let tab = "favorites";
 let editing = false;
 let lastData = null, lastTime = null, timer = null;
@@ -268,6 +307,8 @@ async function loadStations(){
   const match = f => stations.find(s => s.codes.some(c => f.codes.includes(c))) || f;
   favs = favs.map(match); store.set("wm_favs", favs);
   for (const k in commutes){ commutes[k].station = match(commutes[k].station); if (commutes[k].backup) commutes[k].backup = match(commutes[k].backup); }
+  for (const r of routes) r.stops = r.stops.map(match);
+  store.set("wm_routes", routes);
   saveCommutes();
   return stations;
 }
@@ -373,9 +414,12 @@ function buildTrains(preds, trips, wanted){
         const u = tr.stops[j]; if (!u.t || u.t < now - 30) break;
         up.push({ code: u.code, m: (u.t - now) / 60, after: tr.stops.slice(j+1).map(x => x.code) });
       }
+      // Minutes from here to each stop ahead (for transfer timing on routes)
+      const travel = {};
+      for (const x of tr.stops.slice(i+1)) if (x.t) travel[x.code] = (x.t - s.t) / 60;
       lr.push({ st: s.code, line: tr.line, sort: mins, minText: String(Math.max(0, Math.round(mins))),
                 destCode: last, dest: stationName(last) || last, side: s.code + ">" + next.code,
-                after: tr.stops.slice(i+1).map(x => x.code), up, cars: "", est: true, matched: false });
+                after: tr.stops.slice(i+1).map(x => x.code), up, travel, cars: "", est: true, matched: false });
     });
   }
 
@@ -426,7 +470,7 @@ function buildTrains(preds, trips, wanted){
     const via = lr.find(g => g.st === p.LocationCode && g.line === p.Line && sameDirection(p, g));
     return { st: p.LocationCode, line: p.Line, sort: m, minText: p.Min, destCode: p.DestinationCode || (via ? signDestCode(p, via) : ""),
              dest: signDest(p), side: groupSide[p.LocationCode + "|" + p.Group] || (via && via.side) || p.LocationCode + "|" + p.Group,
-             after: [], cars: cars(p), est: false };
+             after: [], travel: {}, cars: cars(p), est: false };
   });
 
   // 4. Drop long-range trains the sign contradicts: on a track the sign covers, anything earlier than
@@ -444,8 +488,9 @@ const activeStation = c => (c.useBackup && c.backup) ? c.backup : c.station;
 // Which platform track heads toward the chosen end of the line, from WMATA's station path (cached).
 // This works even when no train is running all the way there.
 async function ensureNextStops(){
+  await ensureRouteDirs().catch(()=>{});
   let changed = false;
-  for (const c of Object.values(commutes)){
+  for (const c of [...Object.values(commutes), ...allRouteLegs()]){
     const opt = (TOWARD[c.line]||[])[c.toward]; if (!opt) continue;
     for (const st of [c.station, c.backup].filter(Boolean)){
       for (const code of st.codes){
@@ -571,6 +616,164 @@ function commuteEditHTML(key){
     <p class="hint">Between these times (starting an hour early), the app opens straight to ${key==="morning"?"Morning":"Evening"}. It doesn't limit which trains you see.</p>`;
 }
 
+// ----- Routes -----
+const saveRoutes = () => store.set("wm_routes", routes);
+const dirKey = (line, from, to) => `${line}|${from.codes.join(",")}|${to.codes.join(",")}`;
+const clock = m => new Date(Date.now() + m * 60000).toLocaleTimeString([], { hour:"numeric", minute:"2-digit" });
+const commonLines = (a, b) => (a.lines||[]).filter(l => (b.lines||[]).includes(l));
+
+// The legs of a route in the direction you're riding. Return flips the stations and lines.
+function legsOf(r, reversed = r.reversed){
+  const stops = reversed ? [...r.stops].reverse() : r.stops;
+  const lines = reversed ? [...r.lines].reverse() : r.lines;
+  return lines.map((line, i) => {
+    const key = dirKey(line, stops[i], stops[i+1]);
+    const st = (legState[key + "|" + r.id] ||= {});
+    return Object.assign(st, { key, line, from: stops[i], to: stops[i+1], station: stops[i], backup: null, useBackup: false, toward: routeDirs[key] });
+  });
+}
+const allRouteLegs = () => routes.flatMap(r => [...legsOf(r, false), ...legsOf(r, true)]).filter(l => l.toward != null);
+
+// Work out which way each leg runs, from WMATA's station paths (once per leg, then cached).
+async function ensureRouteDirs(){
+  let changed = false;
+  for (const r of routes) for (const leg of [...legsOf(r, false), ...legsOf(r, true)]){
+    if (leg.key in routeDirs) continue;
+    let found = null;
+    outer: for (const [idx, opt] of (TOWARD[leg.line]||[]).entries())
+      for (const term of opt.codes) for (const code of leg.from.codes){
+        if (code === term) continue;
+        try{
+          const d = await api(`/Rail.svc/json/jPath?FromStationCode=${code}&ToStationCode=${term}`);
+          const path = (d.Path||[]).sort((a,b)=>a.SeqNum-b.SeqNum).map(p=>p.StationCode);
+          if (path.length && leg.to.codes.some(c => path.includes(c))){ found = idx; break outer; }
+        }catch{}
+      }
+    if (found != null){ routeDirs[leg.key] = found; changed = true; }
+  }
+  if (changed) store.set("wm_dirs", routeDirs);
+}
+
+// Minutes from now until this train reaches a station: from its own timetable when the long-range
+// feed has it, otherwise the typical ride time seen on other trains on the same leg.
+function arrivalAt(t, station, sameLeg){
+  const own = station.codes.map(c => t.travel?.[c]).find(v => v != null);
+  if (own != null) return Math.max(t.sort, 0) + own;
+  const seen = sameLeg.map(x => station.codes.map(c => x.travel?.[c]).find(v => v != null)).filter(v => v != null);
+  if (!seen.length) return null;
+  seen.sort((a,b)=>a-b);
+  return Math.max(t.sort, 0) + seen[Math.floor(seen.length/2)];
+}
+const reachesStation = (t, station) => station.codes.includes(t.destCode) || t.after.some(c => station.codes.includes(c)) || (!t.short && !t.after.length);
+
+// Next trains on a leg, then for each later leg the trains you could catch, with transfer time.
+function connectionsHTML(legs, legTrains, k, arrive, min){
+  const leg = legs[k], name = LINE_NAMES[leg.line] || leg.line;
+  const opts = legTrains[k].filter(t => t.sort >= arrive - 0.25).slice(0, 3);
+  if (!opts.length) return `<div class="conn none">No ${name} trains listed yet for then</div>`;
+  const waitOf = t => Math.max(0, Math.round(t.sort - arrive));   // judge on the number shown
+  const pick = opts.find(t => waitOf(t) >= min);
+  let html = opts.map(t => {
+    const wait = waitOf(t);
+    const ok = t === pick, tight = wait < min;
+    return `<div class="conn${t.est ? " est" : ""}${ok ? " pick" : ""}">
+      <span class="badge ${t.line}" style="background:var(--${t.line})">${t.line}</span>
+      <span class="cd">${esc(t.dest)} <b>${clock(t.sort)}</b>${t.cars ? ` · ${esc(t.cars)} car` : ""}</span>
+      <span class="cw">${wait} min to transfer${tight ? ` <span class="chip tight">tight</span>` : ok ? ` <span class="chip ok">✓ likely</span>` : ""}</span></div>`;
+  }).join("");
+  // After the options: where the ✓ train gets you (and the next transfer, if any)
+  if (pick){
+    const next = legs[k+1], at = arrivalAt(pick, leg.to, legTrains[k]);
+    if (next && at != null) html += `<div class="conn-at">✓ at ${esc(leg.to.name)} ${clock(at)}</div>` + connectionsHTML(legs, legTrains, k+1, at, min);
+    else if (!next && at != null) html += `<div class="conn-end">✓ → ${esc(leg.to.name)} ~${clock(at)}</div>`;
+  }
+  return html;
+}
+
+function routeCardHTML(r, i){
+  const legs = legsOf(r);
+  const first = legs[0].from, last = legs[legs.length-1].to;
+  const via = legs.slice(1).map(l => l.from.name);
+  const badges = legs.map(l => `<span class="badge ${l.line}" style="background:var(--${l.line})">${l.line}</span>`).join(`<span class="arrow">→</span>`);
+  const ctrl = editing ? `<div class="reorder">
+      <button class="iconbtn" data-act="rup" data-i="${i}" aria-label="Move up" ${i===0?"disabled style='opacity:.3'":""}>↑</button>
+      <button class="iconbtn" data-act="rdown" data-i="${i}" aria-label="Move down" ${i===routes.length-1?"disabled style='opacity:.3'":""}>↓</button>
+      <button class="iconbtn rm" data-act="rrm" data-i="${i}" aria-label="Delete route">✕</button></div>` : "";
+  const head = `<div class="card-h"><div class="hd"><h2>${esc(first.name)} → ${esc(last.name)}</h2>
+      <div class="sub route-sub">${badges}${via.length ? `<span class="via">via ${via.map(esc).join(", ")}</span>` : ""}</div></div>${ctrl}</div>`;
+  if (editing && legs.length < 2) return `<div class="card route">${head}</div>`;
+  if (editing) return `<div class="card route">${head}<div class="switch"><label class="f inline">Time to change trains
+      <span><input type="number" min="0" max="15" step="1" id="rmin-${esc(r.id)}" data-act="rmin" data-i="${i}" value="${r.transferMin}"> min</span></label></div></div>`;
+
+  let body = "";
+  if (!apiKey) body = `<div class="msg">Add your API key to see arrivals.</div>`;
+  else if (lastData?.error) body = `<div class="msg err">${esc(lastData.error)}</div>`;
+  else if (!lastData) body = `<div class="msg">Loading arrivals…</div>`;
+  else if (legs.some(l => l.toward == null)) body = `<div class="msg">Working out directions for this route…</div>`;
+  else {
+    const alerts = incidentsFor([...new Set(legs.map(l => l.line))]);
+    if (alerts.length) body += alertsHTML(alerts);
+    const legTrains = legs.map(l => commuteTrains(l, lastData.trains).mine);
+    const firsts = legTrains[0].slice(0, 3);
+    const name0 = LINE_NAMES[legs[0].line];
+    if (!firsts.length) body += `<div class="msg">No ${name0} Line trains toward ${esc(TOWARD[legs[0].line][legs[0].toward].label)} right now.</div>`;
+    for (const t of firsts){
+      const reach = reachesStation(t, legs[0].to);
+      const at = reach ? arrivalAt(t, legs[0].to, legTrains[0]) : null;
+      body += `<div class="leg">${rowHTML({ ...t, tag: reach ? "" : `Not to ${legs[0].to.name}` })}`;
+      if (at != null) body += (legs.length > 1
+        ? `<div class="conn-at">at ${esc(legs[0].to.name)} ${clock(at)}</div>` + connectionsHTML(legs, legTrains, 1, at, r.transferMin)
+        : `<div class="conn-end">→ ${esc(legs[0].to.name)} ~${clock(at)}</div>`);
+      else if (reach) body += `<div class="conn none">Arrival at ${esc(legs[0].to.name)} not known yet</div>`;
+      body += `</div>`;
+    }
+    body += estNote(legTrains.flat());
+  }
+  const sw = `<div class="switch"><div class="seg" role="group">
+      <button data-act="routedir" data-i="${i}" data-v="0" aria-pressed="${!r.reversed}">Going</button>
+      <button data-act="routedir" data-i="${i}" data-v="1" aria-pressed="${!!r.reversed}">Return</button></div></div>`;
+  return `<div class="card route">${head}${body}${sw}</div>`;
+}
+
+function routeEditHTML(){
+  const d = routeDraft;
+  const opt = (id, field, label, allowNone) => `<label class="f">${label}<select id="${id}" data-field="${field}">${allowNone ? `<option value="">None</option>` : `<option value="">Choose…</option>`}${
+    (stations||[]).map(s => `<option value="${s.codes.join(",")}" ${d[field] === s.codes.join(",") ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></label>`;
+  const pick = v => (stations||[]).find(s => s.codes.join(",") === v);
+  const chain = [d.start, d.t1, d.t2, d.end].filter(Boolean).map(pick).filter(Boolean);
+  let legsHTML = "";
+  for (let i = 0; i + 1 < chain.length; i++){
+    const ls = commonLines(chain[i], chain[i+1]);
+    const label = `${esc(chain[i].name)} → ${esc(chain[i+1].name)}`;
+    if (!ls.length) legsHTML += `<p class="hint err">No single line runs ${label}. Add a transfer station between them.</p>`;
+    else if (ls.length === 1) legsHTML += `<p class="hint">${label}: ${LINE_NAMES[ls[0]]} Line</p>`;
+    else legsHTML += `<label class="f">${label}<select id="rLine${i}">${ls.map(l => `<option value="${l}" ${d.lines[i]===l?"selected":""}>${LINE_NAMES[l]}</option>`).join("")}</select></label>`;
+  }
+  return `<h3>Add a route</h3>
+    <p class="hint">Pick where you start, where you change trains, and where you end up. Return trips are built in.</p>
+    ${opt("rStart","start","Start")}${opt("rT1","t1","Change at",true)}${d.t1 ? opt("rT2","t2","Then change at",true) : ""}${opt("rEnd","end","End")}
+    ${legsHTML}
+    <label class="f">Time to change trains<input type="number" id="rMin" min="0" max="15" value="${d.min}"></label>
+    ${d.err ? `<p class="hint err">${esc(d.err)}</p>` : ""}
+    <button class="btn on" id="rSave">Save route</button>`;
+}
+
+function saveDraftRoute(){
+  const d = routeDraft, pick = v => (stations||[]).find(s => s.codes.join(",") === v);
+  const chain = [d.start, d.t1, d.t2, d.end].filter(Boolean).map(pick).filter(Boolean);
+  if (!d.start || !d.end || chain.length < 2){ d.err = "Pick a start and an end station."; return false; }
+  const lines = [];
+  for (let i = 0; i + 1 < chain.length; i++){
+    const ls = commonLines(chain[i], chain[i+1]);
+    if (!ls.length){ d.err = `No single line runs ${chain[i].name} → ${chain[i+1].name}. Add a transfer station between them.`; return false; }
+    lines.push(ls.includes(d.lines[i]) ? d.lines[i] : ls[0]);
+  }
+  routes.push({ id: "r" + Date.now().toString(36), stops: chain, lines, transferMin: Math.max(0, Math.min(15, +d.min || 3)), reversed: false });
+  saveRoutes();
+  routeDraft = { start:"", t1:"", t2:"", end:"", lines:{}, min:3, err:"" };
+  return true;
+}
+
 function favBoardHTML(f, i){
   const dots = (f.lines||[]).map(l=>`<span class="dot" style="background:var(--${l})" title="${LINE_NAMES[l]||l}"></span>`).join("");
   const ctrl = editing ? `<div class="reorder">
@@ -608,15 +811,26 @@ function platformsHTML(f){
 function render(){
   document.querySelectorAll("nav.tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
   const isCommute = tab !== "favorites";
-  $("favSheet").hidden = !(editing && !isCommute);
+  const isRoutes = !isCommute && favView === "routes";
+  $("favSheet").hidden = !(editing && !isCommute && !isRoutes);
+  $("routeSheet").hidden = !(editing && isRoutes);
   $("commuteSheet").hidden = !(editing && isCommute);
   $("keyLink").hidden = !editing;
   if (editing && isCommute) $("commuteSheet").innerHTML = commuteEditHTML(tab);
-  if (editing && !isCommute) renderStationList();
+  if (editing && isRoutes && !$("routeSheet").contains(document.activeElement)) $("routeSheet").innerHTML = routeEditHTML();
+  if (editing && !isCommute && !isRoutes) renderStationList();
   const box = $("boards");
-  if (isCommute) box.innerHTML = commuteHTML(tab);
-  else box.innerHTML = favs.length ? favs.map(favBoardHTML).join("")
-    : `<div class="card"><div class="empty">No favorite stations yet. Tap Edit to add some.</div></div>`;
+  if (isCommute){ box.innerHTML = commuteHTML(tab); return; }
+  const viewSw = `<div class="seg viewseg" role="group">
+      <button data-act="favview" data-v="stations" aria-pressed="${!isRoutes}">Stations</button>
+      <button data-act="favview" data-v="routes" aria-pressed="${isRoutes}">Routes</button></div>`;
+  if (isRoutes){
+    // keep a focused number field (transfer time) from being redrawn under the user's finger
+    if (box.contains(document.activeElement) && document.activeElement.matches("input")) return;
+    box.innerHTML = viewSw + (routes.length ? routes.map(routeCardHTML).join("")
+      : `<div class="card"><div class="empty">No routes yet. Tap Edit to add one.</div></div>`);
+  } else box.innerHTML = viewSw + (favs.length ? favs.map(favBoardHTML).join("")
+    : `<div class="card"><div class="empty">No favorite stations yet. Tap Edit to add some.</div></div>`);
 }
 
 function renderStationList(){
@@ -633,7 +847,8 @@ function renderStationList(){
 async function refresh(){
   if (!apiKey) { render(); return; }
   const wanted = new Set([...favs.flatMap(f=>f.codes),
-    ...Object.values(commutes).flatMap(c => [...c.station.codes, ...(c.backup ? c.backup.codes : [])])]);
+    ...Object.values(commutes).flatMap(c => [...c.station.codes, ...(c.backup ? c.backup.codes : [])]),
+    ...routes.flatMap(r => r.stops.flatMap(s => s.codes))]);
   if (!stations) await loadStations().catch(()=>{});
   const [pr, gt, inc] = await Promise.allSettled([
     api(`/StationPrediction.svc/json/GetPrediction/All`),   // every station's sign: needed for car counts further out
@@ -695,6 +910,15 @@ $("boards").addEventListener("click", e => {
   if (b.dataset.act === "change"){ $("editBtn").click(); window.scrollTo(0,0); return; }
   if (b.dataset.act === "usebackup"){ commutes[tab].useBackup = b.dataset.v === "1"; saveCommutes(); render(); return; }
   const i = +b.dataset.i;
+  if (b.dataset.act === "favview"){ favView = b.dataset.v; store.set("wm_favview", favView); render(); return; }
+  if (b.dataset.act === "routedir"){ routes[i].reversed = b.dataset.v === "1"; saveRoutes(); render(); refresh(); return; }
+  if (["rup","rdown","rrm"].includes(b.dataset.act)){
+    if (b.dataset.act==="rup" && i>0) [routes[i-1],routes[i]] = [routes[i],routes[i-1]];
+    if (b.dataset.act==="rdown" && i<routes.length-1) [routes[i+1],routes[i]] = [routes[i],routes[i+1]];
+    if (b.dataset.act==="rrm") routes.splice(i,1);
+    saveRoutes(); render(); return;
+  }
+  if (b.dataset.act === "rmin") return;
   if (b.dataset.act==="up" && i>0) [favs[i-1],favs[i]] = [favs[i],favs[i-1]];
   if (b.dataset.act==="down" && i<favs.length-1) [favs[i+1],favs[i]] = [favs[i],favs[i+1]];
   if (b.dataset.act==="rm") favs.splice(i,1);
@@ -714,6 +938,28 @@ $("boards").addEventListener("toggle", e => {
   const d = e.target; if (!d.matches || !d.matches("details.alerts")) return;
   if (d.open) openAlerts.add(d.dataset.id); else openAlerts.delete(d.dataset.id);
 }, true);
+
+// Route edits: transfer time on a card, and the add-a-route form
+$("boards").addEventListener("change", e => {
+  if (e.target.dataset.act !== "rmin") return;
+  const r = routes[+e.target.dataset.i]; if (!r) return;
+  r.transferMin = Math.max(0, Math.min(15, Math.round(+e.target.value) || 0));
+  saveRoutes();
+});
+$("routeSheet").addEventListener("change", e => {
+  const t = e.target, d = routeDraft;
+  if (t.dataset.field){ d[t.dataset.field] = t.value; if (t.dataset.field === "t1" && !t.value) d.t2 = ""; d.err = ""; }
+  if (t.id.startsWith("rLine")) d.lines[+t.id.slice(5)] = t.value;
+  if (t.id === "rMin") d.min = t.value;
+  t.blur();
+  $("routeSheet").innerHTML = routeEditHTML();
+});
+$("routeSheet").addEventListener("click", e => {
+  if (e.target.id !== "rSave") return;
+  const m = $("rMin"); if (m) routeDraft.min = m.value;
+  if (saveDraftRoute()){ $("routeSheet").innerHTML = routeEditHTML(); render(); refresh(); }
+  else $("routeSheet").innerHTML = routeEditHTML();
+});
 
 $("commuteSheet").addEventListener("change", e => {
   const c = commutes[tab];
